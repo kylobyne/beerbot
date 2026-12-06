@@ -2,6 +2,7 @@ import random
 import re
 import sqlite3
 import time
+from pathlib import Path
 
 from config import (
     DATABASE_DIRECTORY,
@@ -43,6 +44,7 @@ def database_path(chat_id: int):
 
 
 def get_connection(chat_id: int):
+    DATABASE_DIRECTORY.mkdir(parents=True, exist_ok=True)
 
     connection = sqlite3.connect(
         database_path(chat_id),
@@ -350,21 +352,6 @@ def update_user_name(
         connection.commit()
 
 
-def get_unchecked_drinker_ids(chat_id: int) -> list[int]:
-    """Returns ranked users whose membership has not been reconciled yet."""
-    with get_connection(chat_id) as connection:
-        rows = connection.execute(
-            """
-            SELECT user_id
-            FROM drinkers
-            WHERE total_liters >= 0.1 AND membership_checked = 0
-            ORDER BY total_liters DESC
-            """
-        ).fetchall()
-
-    return [row["user_id"] for row in rows]
-
-
 def update_unchecked_drinker_memberships(
     chat_id: int,
     memberships: dict[int, bool],
@@ -386,7 +373,6 @@ def update_unchecked_drinker_memberships(
             ],
         )
         connection.commit()
-
 
 def set_drinker_membership(chat_id: int, user_id: int, is_member: bool) -> None:
     """Save a membership update received from Telegram."""
@@ -792,6 +778,7 @@ PAID_ATTEMPTS_DATABASE = DATABASE_DIRECTORY / "payd_attemps.sqlite3"
 
 
 def get_paid_connection():
+    PAID_ATTEMPTS_DATABASE.parent.mkdir(parents=True, exist_ok=True)
 
     connection = sqlite3.connect(
         PAID_ATTEMPTS_DATABASE,
@@ -868,30 +855,6 @@ def get_invoice_status(invoice_id: str, user_id: int | None = None):
             return None
 
         return row["status"]
-
-
-def mark_invoice_as_paid(invoice_id: str) -> bool:
-    """
-    Переводит инвойс в статус 'paid' строго из статуса 'pending'.
-    Защищает от состояния гонки и дублирующихся запросов Telegram.
-    Возвращает True, если статус изменен (успех), иначе False.
-    """
-    with get_paid_connection() as connection:
-
-        cursor = connection.execute(
-            """
-            UPDATE invoices
-            SET status = 'paid'
-            WHERE id = ? AND status = 'pending'
-            """,
-            (
-                invoice_id,
-            )
-        )
-
-        connection.commit()
-
-        return cursor.rowcount > 0
 
 
 def settle_paid_invoice(invoice_id: str, user_id: int, amount: int) -> int | None:
@@ -1122,7 +1085,7 @@ def drink_paid(
 # PROMO DATABASE
 # =====================================
 
-PROMO_DB = "sqlite3/promo.sqlite3"
+PROMO_DB = DATABASE_DIRECTORY / "promo.sqlite3"
 
 
 def _create_promocodes_table(cursor, table_name: str):
@@ -1217,6 +1180,7 @@ def _normalize_promo_time_values(time_limited, expires_at, duration):
 
 
 def promo_connect():
+    Path(PROMO_DB).parent.mkdir(parents=True, exist_ok=True)
     return sqlite3.connect(PROMO_DB, factory=_ClosingConnection)
 
 
@@ -1261,6 +1225,12 @@ def create_promo_database():
         raise
     finally:
         db.close()
+
+
+def initialize_databases() -> None:
+    """Create the database directory and initialize the promo schema."""
+    DATABASE_DIRECTORY.mkdir(parents=True, exist_ok=True)
+    create_promo_database()
 
 
 def create_promo(data):
@@ -1414,14 +1384,6 @@ def get_all_promos_count():
     db.close()
 
     return count
-
-
-def get_promos_page(page=1, limit=10):
-    return get_active_promos_page(page, limit)
-
-
-def get_promos_count():
-    return get_active_promos_count()
 
 
 def update_promo(code, data):
@@ -1615,121 +1577,6 @@ def claim_promo(promo_id: int, user_id: int) -> bool:
         connection.close()
 
 
-def use_promo(promo_id: int, user_id: int):
-    """Записывает использование промокода и проверяет, не исчерпан ли он."""
-    db = promo_connect()
-    cursor = db.cursor()
-
-    now = now_timestamp()
-
-    cursor.execute(
-        """
-        INSERT INTO promo_uses (promo_id, user_id, used_at)
-        VALUES (?, ?, ?)
-        """,
-        (promo_id, user_id, now)
-    )
-
-    cursor.execute(
-        """
-        UPDATE promocodes
-        SET used_count = used_count + 1
-        WHERE id = ?
-        """,
-        (promo_id,)
-    )
-
-    db.commit()
-    db.close()
-
-    if is_promo_exhausted(promo_id):
-        db = promo_connect()
-        cursor = db.cursor()
-        cursor.execute("SELECT code FROM promocodes WHERE id = ?", (promo_id,))
-        code = cursor.fetchone()[0]
-        db.close()
-
-        deactivate_promo(code)
-
-
-def is_promo_exhausted(promo_id: int) -> bool:
-    """Проверяет, исчерпан ли промокод (с учетом времени)."""
-    db = promo_connect()
-    cursor = db.cursor()
-
-    cursor.execute(
-        """
-        SELECT bind_users, activation_limited, max_activations, used_count,
-               time_limited, expires_at, duration, created_at, active
-        FROM promocodes
-        WHERE id = ?
-        """,
-        (promo_id,)
-    )
-
-    promo = cursor.fetchone()
-
-    if not promo:
-        db.close()
-        return True
-
-    bind_users = promo[0]
-    activation_limited = promo[1]
-    max_activations = promo[2]
-    used_count = promo[3]
-    time_limited = promo[4]
-    expires_at = promo[5]
-    duration = promo[6]
-    created_at = promo[7]
-    active = promo[8]
-
-    # Если уже неактивен
-    if not active:
-        db.close()
-        return True
-
-    # ПРОВЕРКА ВРЕМЕНИ
-    if time_limited:
-        # Проверка по expires_at
-        if expires_at and is_expires_at_expired(expires_at):
-            db.close()
-            return True
-        
-        # Проверка по duration
-        if duration and is_duration_expired(duration, created_at):
-            db.close()
-            return True
-
-    # Проверка по лимиту активаций
-    if activation_limited and used_count >= max_activations:
-        db.close()
-        return True
-
-    # Проверка по привязанным пользователям
-    if bind_users:
-        user_ids = [int(uid.strip()) for uid in bind_users.split(",") if uid.strip()]
-
-        for uid in user_ids:
-            cursor.execute(
-                """
-                SELECT COUNT(*)
-                FROM promo_uses
-                WHERE promo_id = ? AND user_id = ?
-                """,
-                (promo_id, uid)
-            )
-
-            if cursor.fetchone()[0] == 0:
-                db.close()
-                return False
-
-        db.close()
-        return True
-
-    db.close()
-    return False
-
-
 def deactivate_promo(code: str):
     """Деактивирует промокод."""
     db = promo_connect()
@@ -1804,6 +1651,3 @@ def add_beer_reward(chat_id: int, user_id: int, name: str, amount: float):
             (user_id, name, amount)
         )
         connection.commit()
-
-
-create_promo_database()

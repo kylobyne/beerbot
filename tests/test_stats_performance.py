@@ -11,6 +11,32 @@ from handlers.stats import (
 
 
 class StatsMembershipTests(unittest.IsolatedAsyncioTestCase):
+    async def test_expired_cooldown_entries_are_pruned(self):
+        stats_last_requests.clear()
+        stats_last_warnings.clear()
+        stats_last_requests[(-100, 99)] = 1.0
+        stats_last_warnings[(-100, 99)] = 1.0
+        self.addCleanup(stats_last_requests.clear)
+        self.addCleanup(stats_last_warnings.clear)
+
+        message = SimpleNamespace(
+            from_user=SimpleNamespace(id=1, full_name="User 1"),
+            chat=SimpleNamespace(id=-100, type="supergroup"),
+            bot=SimpleNamespace(),
+            ephemeral_message_id=None,
+        )
+        with (
+            patch("handlers.stats.time.monotonic", return_value=100.0),
+            patch("handlers.stats.update_user_name"),
+            patch("handlers.stats.get_valid_leaderboard_text", new_callable=AsyncMock) as get_text,
+            patch("handlers.stats.send_ephemeral_message", new_callable=AsyncMock),
+        ):
+            get_text.return_value = ("leaderboard", None)
+            await command_stats(message)
+
+        self.assertNotIn((-100, 99), stats_last_requests)
+        self.assertNotIn((-100, 99), stats_last_warnings)
+
     async def test_stats_cooldown_is_per_user_in_the_same_chat(self):
         stats_last_requests.clear()
         stats_last_warnings.clear()

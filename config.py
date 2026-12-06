@@ -10,9 +10,6 @@ load_dotenv()
 # Токен Telegram-бота из переменной BOT_TOKEN в файле .env.
 TOKEN = os.getenv("BOT_TOKEN")
 
-if not TOKEN:
-    raise RuntimeError("Задайте BOT_TOKEN в файле .env")
-
 
 # Пауза между нажатиями кнопок покупки одним пользователем, в секундах.
 COOLDOWN_TIME = 5
@@ -35,11 +32,9 @@ TIMEZONE = "Europe/Moscow"
 
 # Каталог, где хранятся SQLite-базы чатов и промокодов.
 DATABASE_DIRECTORY = Path("sqlite3")
-DATABASE_DIRECTORY.mkdir(exist_ok=True)
 
 # Резервные копии SQLite хранятся отдельно от рабочих баз.
 SQLITE_BACKUP_DIRECTORY = Path("sqlite3_backups")
-SQLITE_BACKUP_DIRECTORY.mkdir(exist_ok=True)
 
 # Автобекап выключен по умолчанию; включение задаётся через .env или окружение процесса.
 SQLITE_AUTOBACKUP_ENABLED = os.getenv("SQLITE_AUTOBACKUP_ENABLED", "false").strip().lower() in {

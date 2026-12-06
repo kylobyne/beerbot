@@ -235,7 +235,8 @@
 │   ├── beer.py               # Команда /beer
 │   ├── buy.py                # Покупки Telegram Stars
 │   ├── ephemeral.py          # Отправка приватных ephemeral-сообщений
-│   ├── Middleware.py         # Анти-флуд
+│   ├── formatting.py         # Форматирование литров
+│   ├── middleware.py         # Анти-флуд
 │   ├── mod.py                # Приватная модерация чата
 │   ├── promo.py              # Команда /promo
 │   ├── start.py              # Команда /start

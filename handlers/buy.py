@@ -1,25 +1,32 @@
 import html
 import json
+import logging
 import time
 import uuid
+
 from aiogram import F, Router
+from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
-from aiogram.types import CallbackQuery, LabeledPrice, Message, PreCheckoutQuery, InlineKeyboardButton
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    LabeledPrice,
+    Message,
+    PreCheckoutQuery,
+)
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
-
-from config import BUY_OPTIONS, INVOICE_LIFETIME # Здесь COOLDOWN_TIME больше не нужен, он внутри Middleware.py
+from config import BUY_OPTIONS, INVOICE_LIFETIME
 from database import (
-    create_invoice, 
-    get_invoice_status, 
+    create_invoice,
+    get_invoice_status,
     settle_paid_invoice,
 )
 import messages
-# Импортируем ваш созданный класс из соседнего файла Middleware.py
-from handlers.Middleware import CooldownMiddleware 
+from handlers.middleware import CooldownMiddleware
+
 
 router = Router()
-# Теперь эта строка отработает без ошибок:
 router.callback_query.middleware(CooldownMiddleware())
 
 
@@ -30,17 +37,15 @@ async def command_buy(message: Message):
     for key, item in BUY_OPTIONS.items():
         button_text = f"{item['attempts']} попыток - ⭐{item['stars']}"
 
-        # Если это тариф на 10 попыток, создаем кнопку с премиум-эмодзи
         if item["attempts"] == 10:
             builder.add(
                 InlineKeyboardButton(
                     text=button_text,
                     callback_data=f"buy:{key}",
-                    icon_custom_emoji_id="5440539497383087970",  # ID вашего премиум-эмодзи
+                    icon_custom_emoji_id="5440539497383087970",
                 )
             )
         else:
-            # Для остальных тарифов используем привычный метод
             builder.button(text=button_text, callback_data=f"buy:{key}")
 
     name = message.from_user.full_name if message.from_user else "Игрок"
@@ -52,41 +57,35 @@ async def command_buy(message: Message):
         parse_mode="HTML",
     )
 
+
 @router.callback_query(F.data.startswith("buy:"))
 async def buy_callback(callback: CallbackQuery):
-    parts = callback.data.split(":")
-    if len(parts) < 2:
-        await callback.answer("Неверный формат данных", show_alert=True)
-        return
-
-    value = parts[1]
-
+    value = (callback.data or "").removeprefix("buy:")
     if value not in BUY_OPTIONS:
         await callback.answer("Ошибка покупки", show_alert=True)
         return
 
-    item = BUY_OPTIONS[value]
+    if not isinstance(callback.message, Message):
+        await callback.answer("Не удалось открыть покупку.", show_alert=True)
+        return
 
-    # Генерируем уникальный UUID для транзакции
+    item = BUY_OPTIONS[value]
     invoice_id = str(uuid.uuid4())
     now = int(time.time())
 
-    # 1. Регистрируем инвойс в базе данных со статусом 'pending'
     create_invoice(invoice_id=invoice_id, user_id=callback.from_user.id, created_at=now)
 
-    # 2. Формируем безопасный JSON-словарь для payload
     payload_data = {
         "invoice_id": invoice_id,
         "attempts": item["attempts"],
         "chat_id": callback.message.chat.id,
-        "created_at": now
+        "created_at": now,
     }
 
-    # 3. Отправляем инвойс пользователю
     await callback.message.answer_invoice(
         title="Активации",
         description=f"Оплата {item['attempts']} активаций",
-        payload=json.dumps(payload_data),  # Упаковываем словарь в строку JSON
+        payload=json.dumps(payload_data),
         provider_token="",
         currency="XTR",
         prices=[LabeledPrice(label="Telegram Stars", amount=item["stars"])],
@@ -98,37 +97,42 @@ async def buy_callback(callback: CallbackQuery):
 @router.pre_checkout_query()
 async def process_pre_checkout(query: PreCheckoutQuery):
     try:
-        # Распаковываем JSON из payload
         payload = json.loads(query.invoice_payload)
-        invoice_id = payload.get("invoice_id")
-        created_at = payload.get("created_at")
-
-        if not invoice_id or not created_at:
-            await query.answer(ok=False, error_message="Критическая ошибка данных платежа.")
-            return
-
-        # Проверка 1: Контролируем срок действия инвойса (10 минут)
-        if int(time.time()) - created_at > INVOICE_LIFETIME:
-            await query.answer(
-                ok=False, 
-                error_message="Срок действия счета истек (10 мин). Создайте новый инвойс."
-            )
-            return
-
-        # Проверка 2: Проверяем актуальный статус инвойса в базе данных
-        status = get_invoice_status(invoice_id, user_id=query.from_user.id)
-        if status == "paid":
-            await query.answer(ok=False, error_message="Этот счет уже был успешно оплачен.")
-            return
-        elif status is None:
-            await query.answer(ok=False, error_message="Счет не найден в системе бота.")
-            return
-
-        # Если проверки пройдены, подтверждаем платеж в Telegram
-        await query.answer(ok=True)
-
-    except (json.JSONDecodeError, Exception):
+    except (json.JSONDecodeError, TypeError) as error:
+        logging.warning(
+            "Rejected malformed pre-checkout payload from user %s: %s",
+            query.from_user.id,
+            error,
+        )
         await query.answer(ok=False, error_message="Ошибка валидации структуры платежа.")
+        return
+
+    if not isinstance(payload, dict):
+        await query.answer(ok=False, error_message="Ошибка валидации структуры платежа.")
+        return
+
+    invoice_id = payload.get("invoice_id")
+    created_at = payload.get("created_at")
+    if not isinstance(invoice_id, str) or not invoice_id or not isinstance(created_at, int):
+        await query.answer(ok=False, error_message="Критическая ошибка данных платежа.")
+        return
+
+    if int(time.time()) - created_at > INVOICE_LIFETIME:
+        await query.answer(
+            ok=False,
+            error_message="Срок действия счета истек (10 мин). Создайте новый инвойс.",
+        )
+        return
+
+    status = get_invoice_status(invoice_id, user_id=query.from_user.id)
+    if status == "paid":
+        await query.answer(ok=False, error_message="Этот счет уже был успешно оплачен.")
+        return
+    if status is None:
+        await query.answer(ok=False, error_message="Счет не найден в системе бота.")
+        return
+
+    await query.answer(ok=True)
 
 
 @router.message(F.successful_payment)
@@ -137,17 +141,27 @@ async def successful_payment(message: Message):
         return
 
     try:
-        # Безопасно извлекаем структурированные данные из JSON-строки
         payload = json.loads(message.successful_payment.invoice_payload)
+        if not isinstance(payload, dict):
+            raise ValueError("payment payload must be a JSON object")
         invoice_id = payload.get("invoice_id")
         attempts = int(payload.get("attempts"))
         target_chat_id = int(payload.get("chat_id"))
-    except (json.JSONDecodeError, ValueError, TypeError):
+    except (json.JSONDecodeError, ValueError, TypeError) as error:
+        logging.warning(
+            "Ignoring malformed successful-payment payload from user %s: %s",
+            message.from_user.id,
+            error,
+        )
         return
 
-    # Защита от дубликатов (Идемпотентность):
-    # Метод переведет статус в 'paid' только если он до этого был 'pending'.
-    # Если вернулось False — значит этот инвойс уже обработан ранее, выходим.
+    if not isinstance(invoice_id, str) or not invoice_id:
+        logging.warning(
+            "Ignoring successful payment without an invoice ID from user %s",
+            message.from_user.id,
+        )
+        return
+
     total_attempts = settle_paid_invoice(
         invoice_id,
         user_id=message.from_user.id,
@@ -158,7 +172,6 @@ async def successful_payment(message: Message):
 
     name = message.from_user.full_name
 
-    # Отправляем сообщение строго в исходный чат, где была оплата
     try:
         await message.bot.send_message(
             chat_id=target_chat_id,
@@ -169,8 +182,11 @@ async def successful_payment(message: Message):
             ),
             parse_mode="HTML",
         )
-    except Exception:
-        # Если бота кикнули из группы пока шла оплата, отправим в ЛС как резерв
+    except TelegramAPIError:
+        logging.exception(
+            "Could not send purchase confirmation to chat %s; falling back to private chat",
+            target_chat_id,
+        )
         await message.answer(
             text=messages.BUY_SUCCESS.format(
                 name=html.escape(name),

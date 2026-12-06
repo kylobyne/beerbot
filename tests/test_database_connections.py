@@ -163,6 +163,22 @@ class DatabaseConnectionLifecycleTests(unittest.TestCase):
 
             self.assert_connection_closed(connection)
 
+    def test_database_initialization_creates_directory_and_promo_schema(self):
+        promo_path = self.database_directory / "promo.sqlite3"
+        with patch.object(database, "PROMO_DB", promo_path):
+            database.initialize_databases()
+
+        self.assertTrue(self.database_directory.is_dir())
+        with closing(sqlite3.connect(promo_path)) as connection:
+            tables = {
+                row[0]
+                for row in connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                )
+            }
+        self.assertIn("promocodes", tables)
+        self.assertIn("promo_uses", tables)
+
 
 class PromoDatabaseRefactorTests(unittest.TestCase):
     def setUp(self):

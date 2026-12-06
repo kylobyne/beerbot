@@ -1,37 +1,31 @@
+import asyncio
 import html
 import logging
 import time
-import asyncio
 
 from aiogram import Router, F
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
-from aiogram.types import (
-    Message,
-    CallbackQuery,
-)
-from aiogram.utils.keyboard import (
-    InlineKeyboardBuilder
-)
+from aiogram.types import CallbackQuery, Message
+from aiogram.utils.keyboard import InlineKeyboardBuilder
 
+from config import (
+    ALLOWED_STATUSES,
+    ROWS_PER_PAGE,
+    STATS_COOLDOWN_SECONDS,
+)
 import messages
-from handlers.ephemeral import send_ephemeral_message
 from database import (
     get_leaderboard,
     update_user_name,
     update_unchecked_drinker_memberships,
 )
-from config import (
-    ROWS_PER_PAGE,
-    ALLOWED_STATUSES,
-    STATS_COOLDOWN_SECONDS,
-)
-from handlers.Middleware import CooldownMiddleware # Импортируем middleware
+from handlers.ephemeral import send_ephemeral_message
+from handlers.formatting import format_liters
+from handlers.middleware import CooldownMiddleware
 
-# Создаем роутер ОДИН раз
 router = Router()
-# Подключаем к нему middleware
-router.callback_query.middleware(CooldownMiddleware()) 
+router.callback_query.middleware(CooldownMiddleware())
 
 MEMBER_CHECK_BATCH_SIZE = 20
 MEMBER_LOOKAHEAD_BATCH_SIZE = 5
@@ -39,20 +33,24 @@ stats_last_requests: dict[tuple[int, int], float] = {}
 stats_last_warnings: dict[tuple[int, int], float] = {}
 
 
-def format_liters(value: float):
-    value = round(float(value), 2)
-    return (
-        f"{value:.2f}"
-        .rstrip("0")
-        .rstrip(".")
+def _prune_stats_cooldowns(now: float) -> None:
+    expired_keys = {
+        key
+        for key, timestamp in stats_last_requests.items()
+        if now - timestamp >= STATS_COOLDOWN_SECONDS
+    }
+    expired_keys.update(
+        key
+        for key, timestamp in stats_last_warnings.items()
+        if now - timestamp >= STATS_COOLDOWN_SECONDS
     )
+    for key in expired_keys:
+        stats_last_requests.pop(key, None)
+        stats_last_warnings.pop(key, None)
 
 
-def get_rank_emoji(rank: int):
-    return messages.RANK_EMOJIS.get(
-        rank,
-        str(rank)
-    )
+def get_rank_emoji(rank: int) -> str:
+    return messages.RANK_EMOJIS.get(rank, str(rank))
 
 
 def leaderboard_keyboard(chat_id: int, page: int, has_next_page: bool):
@@ -176,6 +174,7 @@ async def command_stats(message: Message):
         return
 
     now = time.monotonic()
+    _prune_stats_cooldowns(now)
     request_key = (message.chat.id, message.from_user.id)
     last_request = stats_last_requests.get(request_key)
     if last_request is not None and now - last_request < STATS_COOLDOWN_SECONDS:
@@ -242,8 +241,6 @@ async def leaderboard_pagination(callback: CallbackQuery):
         await callback.answer("Вы на этой странице", show_alert=False)
         return
 
-    # --- ВСЯ СТАРАЯ ПРОВЕРКА ВРЕМЕНИ И СЛОВАРЬ УДАЛЕНЫ ОТСЮДА ---
-
     try:
         page = int(value)
     except ValueError:
@@ -260,7 +257,6 @@ async def leaderboard_pagination(callback: CallbackQuery):
             callback.from_user.full_name
         )
 
-    # Генерируем запрошенную страницу
     text, reply_markup = await get_valid_leaderboard_text(callback.message.bot, chat_id, page)
 
     ephemeral_message_id = getattr(callback.message, "ephemeral_message_id", None)

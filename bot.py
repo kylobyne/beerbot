@@ -5,30 +5,30 @@ from aiogram import Bot, Dispatcher
 from aiogram.exceptions import TelegramAPIError, TelegramNetworkError
 from aiogram.types import BotCommand, BotCommandScopeAllGroupChats, BotCommandScopeDefault
 
-# ДОБАВЛЕНО: Импортируем интервал очистки из конфигурации
 from config import TOKEN, DB_CLEAN_INTERVAL, SQLITE_AUTOBACKUP_ENABLED
-from sqlite_backup import periodic_sqlite_backup
-from database import delete_old_pending_invoices, deactivate_expired_promos  # ДОБАВЛЕНА deactivate_expired_promos
-# ШАГ 1: Добавляем admin в импорт (измените имя файла, если оно другое)
+from database import (
+    deactivate_expired_promos,
+    delete_old_pending_invoices,
+    initialize_databases,
+)
 from handlers import beer, buy, start, stats, admin, promo, mod
+from sqlite_backup import periodic_sqlite_backup
 
 
-# Фоновая задача для периодической очистки базы данных
-async def periodic_db_cleaner():
-    """Фоновое задание, которое запускает очистку по интервалу из конфига."""
+async def periodic_db_cleaner() -> None:
+    """Run database cleanup periodically."""
     while True:
         try:
             delete_old_pending_invoices()
-            deactivate_expired_promos()  # ДОБАВЛЕНО: Деактивация истекших промокодов
-            logging.info("[DB/Background] Автоматическая очистка просроченных инвойсов и промокодов выполнена.")
-        except Exception as e:
-            logging.error(f"[DB/Background] Ошибка фоновой очистки: {e}")
-        
-        # ИЗМЕНЕНО: Используем константу из config.py вместо жесткого числа
+            deactivate_expired_promos()
+            logging.info("Database cleanup completed")
+        except Exception:
+            logging.exception("Database cleanup failed")
+
         await asyncio.sleep(DB_CLEAN_INTERVAL)
 
 
-async def configure_group_commands(bot: Bot):
+async def configure_group_commands(bot: Bot) -> None:
     group_scope = BotCommandScopeAllGroupChats()
     default_scope = BotCommandScopeDefault()
     default_commands = await bot.get_my_commands(scope=default_scope)
@@ -98,7 +98,23 @@ async def _cancel_background_tasks(tasks: list[asyncio.Task]) -> None:
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def main():
+def create_dispatcher() -> Dispatcher:
+    dispatcher = Dispatcher()
+    routers = (
+        start.router,
+        beer.router,
+        buy.router,
+        stats.router,
+        promo.router,
+        mod.router,
+        admin.router,
+    )
+    for router in routers:
+        dispatcher.include_router(router)
+    return dispatcher
+
+
+async def main() -> None:
 
     logging.basicConfig(
         level=logging.INFO,
@@ -110,21 +126,13 @@ async def main():
     if not TOKEN:
         raise RuntimeError("Задайте BOT_TOKEN в файле .env")
 
+    initialize_databases()
     bot = Bot(TOKEN)
-    dp = Dispatcher()
+    dp = create_dispatcher()
     try:
         await configure_group_commands(bot)
     except TelegramAPIError:
         logging.exception("Could not update Telegram commands; continuing with long polling")
-
-    # ШАГ 2: Регистрируем админский роутер в диспетчере первым
-    dp.include_router(start.router)
-    dp.include_router(beer.router)
-    dp.include_router(buy.router)
-    dp.include_router(stats.router)
-    dp.include_router(promo.router)
-    dp.include_router(mod.router)
-    dp.include_router(admin.router)
 
     background_tasks = [asyncio.create_task(periodic_db_cleaner())]
     if SQLITE_AUTOBACKUP_ENABLED:

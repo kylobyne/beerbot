@@ -7,24 +7,11 @@ from aiogram.types import Message
 import messages
 
 from config import COOLDOWN_SECONDS
+from handlers.formatting import format_liters
 from services.beer import BeerOutcome, process_beer_command
 
 
 router = Router()
-
-
-
-def format_liters(value: float) -> str:
-
-    value = round(float(value), 2)
-
-    return (
-        f"{value:.2f}"
-        .rstrip("0")
-        .rstrip(".")
-    )
-
-
 
 @router.message(Command("beer"))
 async def command_beer(message: Message):

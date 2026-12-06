@@ -9,6 +9,15 @@ from bot import _cancel_background_tasks, run_polling_with_retry
 
 
 class PollingRetryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_missing_token_is_reported_when_starting_the_bot(self):
+        from bot import main
+
+        with (
+            patch("bot.TOKEN", None),
+            self.assertRaisesRegex(RuntimeError, "BOT_TOKEN"),
+        ):
+            await main()
+
     async def test_network_failure_retries_polling_with_backoff(self):
         bot = MagicMock()
         bot.delete_webhook = AsyncMock(return_value=True)
