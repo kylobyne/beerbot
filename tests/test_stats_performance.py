@@ -65,7 +65,7 @@ class StatsMembershipTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(get_text.await_count, 2)
         self.assertEqual(set(stats_last_requests), {(-100, 1), (-100, 2)})
 
-    async def test_only_unchecked_members_are_requested_from_telegram(self):
+    async def test_cached_member_who_left_is_not_shown(self):
         rows = [
             {
                 "user_id": 1,
@@ -89,9 +89,12 @@ class StatsMembershipTests(unittest.IsolatedAsyncioTestCase):
                 "membership_checked": 0,
             },
         ]
-        bot = SimpleNamespace(
-            get_chat_member=AsyncMock(return_value=SimpleNamespace(status="member"))
-        )
+        statuses = {1: "member", 2: "left", 3: "member"}
+
+        async def get_chat_member(*, chat_id, user_id):
+            return SimpleNamespace(status=statuses[user_id])
+
+        bot = SimpleNamespace(get_chat_member=AsyncMock(side_effect=get_chat_member))
         with (
             patch("handlers.stats.get_leaderboard", return_value=rows),
             patch("handlers.stats.update_unchecked_drinker_memberships") as update_memberships,
@@ -102,7 +105,14 @@ class StatsMembershipTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Legacy", text)
         self.assertNotIn("Former", text)
         self.assertIsNone(keyboard)
-        bot.get_chat_member.assert_awaited_once_with(chat_id=-100, user_id=3)
+        self.assertEqual(
+            bot.get_chat_member.await_args_list,
+            [
+                unittest.mock.call(chat_id=-100, user_id=1),
+                unittest.mock.call(chat_id=-100, user_id=2),
+                unittest.mock.call(chat_id=-100, user_id=3),
+            ],
+        )
         update_memberships.assert_called_once_with(-100, {3: True})
 
 

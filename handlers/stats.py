@@ -83,7 +83,7 @@ def leaderboard_keyboard(chat_id: int, page: int, has_next_page: bool):
 
 
 async def get_valid_leaderboard_text(bot, chat_id: int, target_page: int):
-    """Reconcile legacy membership rows, then render the requested page."""
+    """Refresh membership for rows needed to render the requested page."""
     all_db_rows = get_leaderboard(chat_id)
     if not all_db_rows:
         return messages.EMPTY_LEADERBOARD, None
@@ -96,15 +96,16 @@ async def get_valid_leaderboard_text(bot, chat_id: int, target_page: int):
         return row["user_id"], member.status in ALLOWED_STATUSES
 
     async def reconcile_batch(batch):
-        unchecked_rows = [row for row in batch if not row["membership_checked"]]
-        if not unchecked_rows:
-            return [row for row in batch if row["is_member"]]
-
-        checked = await asyncio.gather(*(check_member(row) for row in unchecked_rows))
+        checked = await asyncio.gather(*(check_member(row) for row in batch))
+        unchecked_user_ids = {
+            row["user_id"]
+            for row in batch
+            if not row["membership_checked"]
+        }
         membership_updates = {
             user_id: is_member
             for user_id, is_member in checked
-            if is_member is not None
+            if is_member is not None and user_id in unchecked_user_ids
         }
         update_unchecked_drinker_memberships(chat_id, membership_updates)
 
@@ -112,11 +113,10 @@ async def get_valid_leaderboard_text(bot, chat_id: int, target_page: int):
         return [
             row
             for row in batch
-            if (
-                bool(row["is_member"])
-                if row["membership_checked"]
-                else is_member_by_id.get(row["user_id"]) is True
-            )
+            if is_member_by_id.get(
+                row["user_id"],
+                bool(row["is_member"]) if row["membership_checked"] else False,
+            ) is True
         ]
 
     target_page = max(0, target_page)
